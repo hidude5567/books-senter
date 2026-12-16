@@ -178,6 +178,7 @@
       return {
         id: String(r.id), title: r.title || "", author: r.author || "",
         genre: r.genre || "", isbn: r.isbn || "", quantity: r.quantity || 1,
+        cover: r.cover || "",
         username: r.username || "",
         addedAt: r.added_at || r.addedAt || new Date().toISOString()
       };
@@ -336,6 +337,7 @@
       id: book.id, title: book.title, author: book.author,
       genre: book.genre || null, isbn: book.isbn || null,
       quantity: book.quantity || 1,
+      cover: book.cover || null,
       username: currentUser ? currentUser.username : (book.username || null),
       added_at: book.addedAt,
       user_id: viewingUserId && managerEditing ? viewingUserId : (currentUser ? currentUser.id : null)
@@ -451,7 +453,7 @@
 
     grid.innerHTML = filtered.map(function (b, i) {
       var color = spineColor(b.genre);
-      var cover = coverUrl(b.isbn);
+      var cover = b.cover || coverUrl(b.isbn);
       return (
         '<article class="card" data-id="' + b.id + '" tabindex="0" role="button" aria-label="View ' + escapeHtml(b.title || "Untitled") + '" style="--spine:' + color + '; animation-delay:' + Math.min(i * 0.03, 0.4) + 's">' +
           '<div class="card-cover">' +
@@ -512,7 +514,7 @@
     var b = books.find(function (x) { return x.id === id; });
     if (!b) return;
     var color = spineColor(b.genre);
-    var cover = coverUrl(b.isbn);
+    var cover = b.cover || coverUrl(b.isbn);
     var added = b.addedAt ? new Date(b.addedAt) : null;
     var addedStr = (added && !isNaN(added.getTime())) ? added.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : "";
 
@@ -580,6 +582,7 @@
       activeStream = null;
     }
     if (window._catalogScanTimer) { clearInterval(window._catalogScanTimer); window._catalogScanTimer = null; }
+    if (window._eanScanTimer) { clearInterval(window._eanScanTimer); window._eanScanTimer = null; }
   }
 
   function closeModal() {
@@ -677,6 +680,9 @@
           '<datalist id="genreOptions">' + GENRE_SUGGESTIONS.map(function (g) { return '<option value="' + g + '">'; }).join("") + "</datalist>" +
         "</div>" +
         '<div class="field"><label for="fIsbn">ISBN</label><input id="fIsbn" type="text" value="' + escapeHtml(isbn) + '" placeholder="Optional"></div>' +
+        '<div class="field"><label for="fCover">Cover photo URL</label><input id="fCover" type="text" value="' + escapeHtml((prefill && prefill.cover) || "") + '" placeholder="https://… (paste any image link; blank uses the ISBN cover)">' +
+          '<div class="field-hint">Leave blank to use the cover from Open Library.</div>' +
+        "</div>" +
         '<div class="field-error" id="formError" style="display:none;"></div>' +
         '<div class="form-actions">' +
           (isEdit ? '<button type="button" class="btn btn-danger" id="deleteBtn">Remove</button>' : "") +
@@ -708,6 +714,7 @@
       var a = document.getElementById("fAuthor").value.trim();
       var g = document.getElementById("fGenre").value.trim();
       var isb = document.getElementById("fIsbn").value.trim();
+      var coverVal = document.getElementById("fCover").value.trim();
       var errEl = document.getElementById("formError");
       if (!t || !a) {
         errEl.textContent = "Title and author are needed before this goes on the shelf.";
@@ -734,6 +741,7 @@
         id: isEdit ? prefill.id : uid(),
         title: t, author: a, genre: g, isbn: isb,
         quantity: (prefill && prefill.quantity) || 1,
+        cover: coverVal,
         addedAt: (prefill && prefill.addedAt) || new Date().toISOString()
       };
       persistBook(book);
@@ -943,6 +951,120 @@
     runLookup(value, "Scan the barcode");
   }
 
+  /* ============================================================
+     Built-in EAN-13 line scanner — no libraries, no network. This is
+     the fallback that works on ANY iPhone (all iOS browsers use WebKit,
+     CDNs may all be blocked): it samples pixels straight from the
+     camera video and decodes the barcode ourselves.
+     ============================================================ */
+  var EAN_L = ["0001101","0011001","0010011","0111101","0100011","0110001","0101111","0111011","0110111","0001011"];
+  var EAN_G = ["0100111","0110011","0011011","0100001","0011101","0111001","0000101","0010001","0001001","0010111"];
+  var EAN_R = ["1110010","1100110","1101100","1000010","1011100","1001110","1010000","1000100","1001000","1110100"];
+  var EAN_PARITY = ["LLLLLL","LLGLGG","LLGGLG","LLGGGL","LGLLGG","LGGLLG","LGGGLL","LGLGLG","LGLGGL","LGGLGL"];
+
+  function eanBitDist(a, b) {
+    var d = 0;
+    for (var k = 0; k < 7; k++) if (a[k] !== b[k]) d++;
+    return d;
+  }
+
+  function eanDecodeBits(str) {
+    if (str.substr(0, 3) !== "101" || str.substr(45, 5) !== "01010" || str.substr(92, 3) !== "101") return null;
+    var segL = [], segR = [], i;
+    for (i = 0; i < 6; i++) segL.push(str.substr(3 + i * 7, 7));
+    for (i = 0; i < 6; i++) segR.push(str.substr(50 + i * 7, 7));
+    var firstParity = "", leftDigits = "";
+    for (i = 0; i < 6; i++) {
+      var best = 99, bestD = -1, bestP = "L";
+      for (var dd = 0; dd < 10; dd++) {
+        var dL = eanBitDist(segL[i], EAN_L[dd]);
+        if (dL < best) { best = dL; bestD = dd; bestP = "L"; }
+        var dG = eanBitDist(segL[i], EAN_G[dd]);
+        if (dG < best) { best = dG; bestD = dd; bestP = "G"; }
+      }
+      if (best > 2) return null; // too noisy
+      leftDigits += bestD;
+      firstParity += bestP;
+    }
+    var first = -1;
+    for (i = 0; i < 10; i++) if (EAN_PARITY[i] === firstParity) { first = i; break; }
+    if (first === -1) return null;
+    var digits = String(first) + leftDigits;
+    for (i = 0; i < 6; i++) {
+      var b2 = 99, bd = -1;
+      for (var d2 = 0; d2 < 10; d2++) {
+        var dR = eanBitDist(segR[i], EAN_R[d2]);
+        if (dR < b2) { b2 = dR; bd = d2; }
+      }
+      if (b2 > 2) return null;
+      digits += bd;
+    }
+    var sum = 0; // checksum
+    for (i = 0; i < 12; i++) sum += (i % 2 === 0 ? 1 : 3) * Number(digits[i]);
+    if ((10 - (sum % 10)) % 10 !== Number(digits[12])) return null;
+    return digits;
+  }
+
+  function eanScanRow(data, W) {
+    var gray = new Uint8Array(W);
+    var min = 255, max = 0, i, p, v;
+    for (i = 0; i < W; i++) {
+      p = i * 4;
+      v = (data[p] * 2 + data[p + 1] * 5 + data[p + 2]) >> 3; // fast luma
+      gray[i] = v;
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    if (max - min < 30) return null; // no contrast — probably no barcode in view
+    var thresh = (min + max) >> 1;
+    var bits = new Uint8Array(W);
+    for (i = 0; i < W; i++) bits[i] = gray[i] > thresh ? 1 : 0;
+    // hunt for the start guard: 1-0-1 preceded by a quiet (light) zone
+    for (var g = 6; g < W - 100; g++) {
+      if (!bits[g]) continue;
+      var r1 = 0; while (g + r1 < W && bits[g + r1]) r1++;
+      var r0 = 0; while (g + r1 + r0 < W && !bits[g + r1 + r0]) r0++;
+      var r2 = 0; while (g + r1 + r0 + r2 < W && bits[g + r1 + r0 + r2]) r2++;
+      if (r1 < 2 || r0 < 2 || r2 < 2) { g += r1; continue; }
+      var w = (r1 + r0 + r2) / 3; // one module ~= w pixels
+      if (w < 1.5 || w > 40) continue;
+      var q = 0; while (g - 1 - q >= 0 && !bits[g - 1 - q]) q++;
+      if (q < w * 3) continue; // quiet zone too small
+      var str = "";
+      for (var m = 0; m < 95; m++) {
+        var c = Math.round(g + (m + 0.5) * w);
+        if (c >= W) break;
+        str += bits[c] ? "1" : "0";
+      }
+      if (str.length < 95) continue;
+      var code = eanDecodeBits(str);
+      if (code) return code;
+      g += 2;
+    }
+    return null;
+  }
+
+  function startEanScanner(video, statusEl) {
+    if (window._eanScanTimer) clearInterval(window._eanScanTimer);
+    var canvas = document.createElement("canvas");
+    var ctx = canvas.getContext("2d", { willReadFrequently: true });
+    var W = 480;
+    window._eanScanTimer = setInterval(function () {
+      if (!activeStream || video.readyState < 2 || !video.videoWidth) return;
+      var H = Math.max(1, Math.round(W * video.videoHeight / video.videoWidth));
+      canvas.width = W;
+      canvas.height = H;
+      try { ctx.drawImage(video, 0, 0, W, H); } catch (e) { return; }
+      var rows = [Math.round(H * 0.42), Math.round(H * 0.5), Math.round(H * 0.58)];
+      for (var i = 0; i < rows.length; i++) {
+        try {
+          var code = eanScanRow(ctx.getImageData(0, rows[i], W, 1).data, W);
+        } catch (e2) { continue; }
+        if (code) { onBarcodeFound(code, statusEl); return; }
+      }
+    }, 450);
+  }
+
   async function startScanner() {
     var statusEl = document.getElementById("scanStatus");
     var video = document.getElementById("scanVideo");
@@ -975,6 +1097,10 @@
     video.srcObject = activeStream;
     try { await video.play(); } catch (e3) {}
     statusEl.innerHTML = '<span class="spinner"></span> Watching for a barcode…';
+
+    // Built-in line scanner starts immediately and needs NO network or
+    // library — it keeps working even when every CDN is blocked.
+    startEanScanner(video, statusEl);
 
     // Native detector — the fast path on iPhone (Safari 17+). iOS throws
     // if you hand it a format it doesn't support (upc_a/upc_e aren't in
@@ -1014,7 +1140,9 @@
         }
       });
     } catch (e4) {
-      statusEl.innerHTML = "Barcode scanning isn't available in this browser — type the number below instead.";
+      // ZXing couldn't load (every CDN blocked?) — the built-in EAN-13
+      // scanner is still running, so scanning can still succeed.
+      statusEl.innerHTML = 'Still watching with the built-in scanner — hold the barcode steady, close, and parallel to the frame. Or type the number below.';
     }
   }
 
