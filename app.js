@@ -1,5 +1,6 @@
 (function () {
   "use strict";
+  initTheme();
   var bootStatusEl = document.getElementById("bootStatus");
   function setBootStatus(text, isError) {
     if (!bootStatusEl) return;
@@ -1387,6 +1388,9 @@
 
   function showApp(user) {
     currentUser = { id: user.id, username: emailToUsername(user.email, user.user_metadata && user.user_metadata.username) , meta: user.user_metadata || {} };
+    var _delTs = user.user_metadata && user.user_metadata.deletion_requested_at;
+    if (_delTs) { showDeletionGate(user, _delTs); return; }
+
     setBootStatus("");
     refreshBanners();
     startBannerPolling();
@@ -1456,5 +1460,169 @@
       setBootStatus("Couldn't reach the account service: " + ((e && e.message) || "unknown") + " — use \u201cSkip for now\u201d on the login page to catalog in this browser.");
     }
   }
+
+  /* ============================================================
+     Settings: theme, change password, delete account (24h grace)
+     ============================================================ */
+  var ACCOUNT_FN = "https://wgyrpvrzafubezcxqrzy.supabase.co/functions/v1/account-settings";
+
+  function initTheme() {
+    try {
+      var t = localStorage.getItem("catalog-theme");
+      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    } catch (e) {}
+  }
+  function setTheme(t) {
+    document.documentElement.setAttribute("data-theme", t);
+    try { localStorage.setItem("catalog-theme", t); } catch (e) {}
+    showToast(t === "light" ? "Light mode on." : "Dark mode on.");
+  }
+
+  async function callAccountFn(action) {
+    var s = (await db.auth.getSession()).data.session;
+    if (!s) throw new Error("not signed in");
+    var res = await fetch(ACCOUNT_FN, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + s.access_token },
+      body: JSON.stringify({ action: action })
+    });
+    if (!res.ok) throw new Error("http " + res.status);
+    return res.json();
+  }
+
+  function openSettingsModal() {
+    var theme = "";
+    try { theme = localStorage.getItem("catalog-theme") || ""; } catch (e) {}
+    var acct = currentUser
+      ? '<hr class="settings-hr">' +
+        '<div class="field"><label for="pw1">New password</label><input id="pw1" type="password" autocomplete="new-password"></div>' +
+        '<div class="field"><label for="pw2">Repeat new password</label><input id="pw2" type="password" autocomplete="new-password"></div>' +
+        '<button class="btn btn-primary" id="pwSave" type="button">Change password</button>' +
+        '<div class="danger-zone">' +
+          '<p class="danger-note">Deleting schedules your account for permanent removal. You can recover it within 24 hours — after that, your books, albums and messages are erased for good.</p>' +
+          '<button class="btn btn-danger" id="delStart" type="button">Delete my account…</button>' +
+        "</div>" +
+        '<button class="auth-skip" id="setLogout" type="button">Log out</button>'
+      : '<p class="modal-sub">Log in to change your password or manage your account.</p>';
+    openModal(
+      '<h2 id="modalTitle">Settings</h2>' +
+      '<div class="field"><label>Appearance</label>' +
+        '<div class="theme-row">' +
+          '<button class="btn btn-ghost theme-btn' + (theme === "light" ? " active" : "") + '" data-theme-set="light" type="button">Light</button>' +
+          '<button class="btn btn-ghost theme-btn' + (theme === "dark" ? " active" : "") + '" data-theme-set="dark" type="button">Dark</button>' +
+        "</div></div>" + acct
+    );
+    Array.prototype.forEach.call(document.querySelectorAll(".theme-btn"), function (b) {
+      b.addEventListener("click", function () {
+        setTheme(b.getAttribute("data-theme-set"));
+        Array.prototype.forEach.call(document.querySelectorAll(".theme-btn"), function (x) { x.classList.toggle("active", x === b); });
+      });
+    });
+    var pwBtn = document.getElementById("pwSave");
+    if (pwBtn) pwBtn.addEventListener("click", changePassword);
+    var delBtn = document.getElementById("delStart");
+    if (delBtn) delBtn.addEventListener("click", confirmDeleteStep1);
+    var loBtn = document.getElementById("setLogout");
+    if (loBtn) loBtn.addEventListener("click", async function () {
+      try { await db.auth.signOut(); } catch (e) {}
+      window.location.href = "login.html";
+    });
+  }
+
+  async function changePassword() {
+    var p1 = document.getElementById("pw1").value;
+    var p2 = document.getElementById("pw2").value;
+    if (p1.length < 6) { showToast("Password needs at least 6 characters."); return; }
+    if (p1 !== p2) { showToast("Passwords don't match."); return; }
+    var res = await db.auth.updateUser({ password: p1 });
+    if (res.error) { showToast("Couldn't change password — try again."); return; }
+    showToast("Password updated.");
+    document.getElementById("pw1").value = "";
+    document.getElementById("pw2").value = "";
+  }
+
+  function confirmDeleteStep1() {
+    openModal(
+      '<h2 id="modalTitle">Delete account?</h2>' +
+      '<p class="modal-sub">This schedules your account for deletion. Your catalog stays untouched until the timer runs out — you can recover any time within <strong>24 hours</strong>.</p>' +
+      '<div class="form-actions">' +
+        '<button class="btn btn-ghost" id="delBack1" type="button">Keep my account</button>' +
+        '<button class="btn btn-danger" id="delNext1" type="button">Continue</button>' +
+      "</div>"
+    );
+    document.getElementById("delBack1").addEventListener("click", openSettingsModal);
+    document.getElementById("delNext1").addEventListener("click", confirmDeleteStep2);
+  }
+
+  function confirmDeleteStep2() {
+    openModal(
+      '<h2 id="modalTitle">Final confirmation</h2>' +
+      '<p class="modal-sub">Last chance. After 24 hours your account, books, albums and messages are <strong>permanently erased</strong> and the username is released.</p>' +
+      '<div class="form-actions">' +
+        '<button class="btn btn-ghost" id="delBack2" type="button">Keep my account</button>' +
+        '<button class="btn btn-danger" id="delFinal" type="button">Delete my account</button>' +
+      "</div>"
+    );
+    document.getElementById("delBack2").addEventListener("click", openSettingsModal);
+    document.getElementById("delFinal").addEventListener("click", doRequestDeletion);
+  }
+
+  async function doRequestDeletion() {
+    var btn = document.getElementById("delFinal");
+    btn.disabled = true;
+    try {
+      await callAccountFn("request_deletion");
+      showToast("Account scheduled for deletion — recoverable for 24 hours.");
+      setTimeout(async function () {
+        try { await db.auth.signOut(); } catch (e) {}
+        window.location.href = "login.html";
+      }, 1200);
+    } catch (e) {
+      btn.disabled = false;
+      showToast("Couldn't schedule deletion — try again.");
+    }
+  }
+
+  /* Block app access while deletion is pending; offer recovery. */
+  function showDeletionGate(user, ts) {
+    var deadline = new Date(ts).getTime() + 24 * 3600 * 1000;
+    var wrap = document.createElement("div");
+    wrap.className = "deletion-gate";
+    if (deadline - Date.now() > 0) {
+      wrap.innerHTML =
+        '<div class="auth-card">' +
+          '<h2 class="auth-title">Account scheduled for deletion</h2>' +
+          '<p class="auth-sub">You asked to delete this account. When the timer runs out, your books, albums and messages are erased permanently.</p>' +
+          '<p class="status-line" id="delCountdown" style="justify-content:center"></p>' +
+          '<button class="btn btn-primary" id="delRecover" type="button" style="width:100%">Recover my account</button>' +
+          '<button class="auth-skip" id="delLeave" type="button">Log out instead</button>' +
+        "</div>";
+      document.body.appendChild(wrap);
+      var cd = wrap.querySelector("#delCountdown");
+      var tick = function () {
+        var ms = deadline - Date.now();
+        if (ms <= 0) { cd.textContent = "Deletion is being finalized…"; clearInterval(iv); return; }
+        var h = Math.floor(ms / 3600000), mm = Math.floor(ms % 3600000 / 60000), ss = Math.floor(ms % 60000 / 1000);
+        cd.textContent = "Recover within " + h + "h " + mm + "m " + ss + "s";
+      };
+      tick();
+      var iv = setInterval(tick, 1000);
+      wrap.querySelector("#delRecover").addEventListener("click", async function () {
+        this.disabled = true;
+        try { await callAccountFn("recover"); location.reload(); }
+        catch (e) { this.disabled = false; showToast("Couldn't recover — try again."); }
+      });
+      wrap.querySelector("#delLeave").addEventListener("click", async function () {
+        try { await db.auth.signOut(); } catch (e) {}
+        window.location.href = "login.html";
+      });
+    } else {
+      wrap.innerHTML = '<div class="auth-card"><h2 class="auth-title">Account deleted</h2><p class="auth-sub">This account has been removed. Sign up again to start a new catalog.</p></div>';
+      document.body.appendChild(wrap);
+    }
+  }
+
+  document.getElementById("settingsBtn").addEventListener("click", openSettingsModal);
+  initTheme();
   boot();
 })();
