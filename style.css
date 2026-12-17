@@ -823,3 +823,30 @@ a.shelf-tab { text-decoration: none; }
   border-radius: 3px;
   font-size: 0.85rem;
 }
+
+.email-sql { margin: 0 0 0.6rem; font-size: 0.82rem; color: var(--ink-soft); }
+.email-sql summary { cursor: pointer; font-family: 'Courier Prime', monospace; }
+.email-sql summary:hover { color: var(--ink); }
+.email-sql-pre {
+  background: var(--paper);
+  border: 1px solid var(--paper-line);
+  border-radius: 4px;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.72rem;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--ink);
+}
+
+.email-sql-row { display: flex; align-items: flex-start; gap: 0.5rem; }
+.email-sql-pre { flex: 1; margin: 0; }
+.email-copy { flex: none; font-size: 0.78rem; padding: 0.4rem 0.7rem; }
+
+/* ---------- settings ---------- */
+.theme-row { display: flex; gap: 0.5rem; }
+.theme-btn.active { background: var(--forest); color: var(--paper-raised); border-color: var(--forest); }
+.settings-hr { border: none; border-top: 1px solid var(--paper-line); margin: 1.2rem 0; }
+.danger-zone { border: 1px solid var(--burgundy); border-radius: 4px; padding: 0.8rem 1rem; margin-top: 1rem; }
+.danger-note { font-size: 0.8rem; color: var(--ink-soft); margin: 0 0 0.7rem; }
+.deletion-gate { position: fixed; inset: 0; z-index: 300; background: var(--paper); display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
+.deletion-gate .auth-card { max-width: 420px; text-align: center; }
